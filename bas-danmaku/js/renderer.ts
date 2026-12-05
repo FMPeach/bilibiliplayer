@@ -1,6 +1,7 @@
 import Utils from './utils';
 import { IDm, ISet, IPlayer } from '.';
 import { IDef, IDefAttrs } from './parser';
+import { redundantLifetimes } from './lifetime';
 
 export interface IOptions {
     container: HTMLDivElement;
@@ -25,6 +26,7 @@ class Renderer {
     private animationEndCallback: (dan: Renderer) => void;
     private defsByName = new Map<string, IDef>();
     private childrenByParent = new Map<string, IDef[]>();
+    private omittedLifetimes: Set<string>;
 
     dm: IDm;
     endProgress: any = {};
@@ -47,6 +49,7 @@ class Renderer {
                 this.childrenByParent.set(parent, children);
             }
         }
+        this.omittedLifetimes = redundantLifetimes(this.dm, this.defsByName);
         this.sets = this.dm.sets!;
         this.startTime = options.startTime;
         this.player = options.player!;
@@ -235,14 +238,14 @@ class Renderer {
         };
 
         const item = def['attrs'];
-        const animations = this.dm.def2set![def['name']];
-        let styleOut = `${this.prefixCSS('animation-name', split(animations, 'name'))}${this.prefixCSS(
+        const animations = this.omittedLifetimes.has(def.name) ? [] : this.dm.def2set![def['name']];
+        let styleOut = animations.length ? `${this.prefixCSS('animation-name', split(animations, 'name'))}${this.prefixCSS(
             'animation-duration',
             split(animations, 'duration'),
         )}${this.prefixCSS('animation-timing-function', split(animations, 'easing'))}${this.prefixCSS(
             'animation-delay',
             split(animations, 'delay'),
-        )}`;
+        )}` : '';
         for (const i in item) {
             if (item.hasOwnProperty(i)) {
                 styleOut += this.getStyleOut(i, (<any>item)[i]);
@@ -384,6 +387,7 @@ class Renderer {
     private animationTemplate() {
         let keyframes = '';
         for (let i = 0; i < this.defs.length; i++) {
+            if (this.omittedLifetimes.has(this.defs[i].name)) continue;
             const animations = this.dm.def2set![this.defs[i]['name']];
 
             for (let j = 0; j < animations.length; j++) {
