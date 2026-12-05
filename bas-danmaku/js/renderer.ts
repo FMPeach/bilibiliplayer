@@ -8,6 +8,8 @@ export interface IOptions {
     startTime: number;
     animationEndCallback?: (dan: Renderer) => void;
     player?: IPlayer;
+    /** Measured once for this synchronous draw batch; never retained across resize. */
+    size?: { width: number; height: number };
 }
 
 class Renderer {
@@ -21,18 +23,30 @@ class Renderer {
     private startTime: number;
     private container: HTMLDivElement;
     private animationEndCallback: (dan: Renderer) => void;
+    private defsByName = new Map<string, IDef>();
+    private childrenByParent = new Map<string, IDef[]>();
 
     dm: IDm;
     endProgress: any = {};
     ele!: HTMLDivElement;
 
     constructor(options: IOptions) {
-        this.xProportion = options.container.offsetWidth / 100;
-        this.yProportion = options.container.offsetHeight / 100;
+        this.xProportion = (options.size ? options.size.width : options.container.offsetWidth) / 100;
+        this.yProportion = (options.size ? options.size.height : options.container.offsetHeight) / 100;
         this.container = options.container;
         this.dm = options.dm;
         this.percentObj2Num(this.dm);
         this.defs = this.dm.defs!;
+        for (const def of this.defs) {
+            // Preserve first-match lookup and the original sibling order.
+            if (!this.defsByName.has(def.name)) this.defsByName.set(def.name, def);
+            const parent = def.attrs!.parent;
+            if (parent) {
+                const children = this.childrenByParent.get(parent) || [];
+                children.push(def);
+                this.childrenByParent.set(parent, children);
+            }
+        }
         this.sets = this.dm.sets!;
         this.startTime = options.startTime;
         this.player = options.player!;
@@ -249,15 +263,13 @@ class Renderer {
 
                 // child
                 let child = '';
-                for (let i = 0; i < this.defs.length; i++) {
-                    if (this.defs[i]['attrs']!['parent'] === def['name']) {
-                        this.defSize(def);
-                        child += this.itemsTemplateOne(
-                            this.defs[i],
-                            def['attrs']!['width']! / 100,
-                            def['attrs']!['height']! / 100,
-                        );
-                    }
+                for (const childDef of this.childrenByParent.get(def.name) || []) {
+                    this.defSize(def);
+                    child += this.itemsTemplateOne(
+                        childDef,
+                        def['attrs']!['width']! / 100,
+                        def['attrs']!['height']! / 100,
+                    );
                 }
 
                 return `<div class="bas-danmaku-item bas-danmaku-item-text bas-danmaku-item--${def['name']
@@ -306,12 +318,7 @@ class Renderer {
     }
 
     private findParent(name: string) {
-        for (let i = 0; i < this.defs.length; i++) {
-            if (this.defs[i]['name'] === name) {
-                return this.defs[i];
-            }
-        }
-        return null;
+        return this.defsByName.get(name) || null;
     }
 
     private defSize(def: IDef) {
@@ -345,7 +352,7 @@ class Renderer {
             styleIn += `font-weight:${item['bold'] ? 'bold' : 'normal'};`;
         }
         if (item.hasOwnProperty('fontSize')) {
-            if (item['fontSize']! >= 12) {
+            if ((item['fontSize'] as number) >= 12) {
                 styleIn += `font-size:${item['fontSize']}px;`;
             } else {
                 styleIn += 'font-size:12px;';

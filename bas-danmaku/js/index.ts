@@ -4,6 +4,7 @@ import Utils from './utils';
 import Renderer from './renderer';
 import Parser, { IDef } from './parser';
 import ParserWorker from './parser/parser.worker';
+import prepareDanmaku from './preprocess';
 
 interface IOption {
     container?: HTMLElement;
@@ -76,6 +77,7 @@ interface IBasParseOptions {
     danmaku: IDm;
     success?: (parsed: IDm) => void;
     error?: (message: string) => void;
+    prepare?: boolean;
 }
 
 interface IAddOptions {
@@ -112,6 +114,14 @@ class BasDanmaku {
     private workerIndex = 0;
     private workerCount = 2;
     private workerDisabled: boolean;
+    private frameId?: number;
+    private destroyed = false;
+    private visibilityEvent?: string;
+    private visibilityHandler?: EventListener;
+    private workerPending: IBasParseOptions[][] = [];
+    private prepared = new WeakSet<IDm>();
+    private listVersion = 0;
+    private frameVersion = 0;
 
     inited = false;
     container: HTMLElement;
@@ -145,13 +155,14 @@ class BasDanmaku {
         const version = Utils.browser.version;
         this.workerDisabled =
             (version.safari && !version.safariSupportMSE) ||
-            !Worker ||
+            typeof Worker === 'undefined' ||
             version.trident ||
             version.edge ||
             (version.browser === 'chrome' && version.version < 45);
     }
 
     init() {
+        if (this.destroyed) return;
         if (!this.inited) {
             this.wrap = Utils.string2DOM(`<div class="bas-danmaku ${this.paused ? 'bas-danmaku-pause' : ''}"></div>`);
 
@@ -162,9 +173,7 @@ class BasDanmaku {
                 this.resize();
             }
 
-            window['requestAnimationFrame'](() => {
-                this.render();
-            });
+            this.render();
 
             let hidden: DocumentHideType;
             let visibilityChange: string;
@@ -182,17 +191,20 @@ class BasDanmaku {
                 }
             }
 
-            document.addEventListener(visibilityChange!, () => {
+            this.visibilityEvent = visibilityChange!;
+            this.visibilityHandler = () => {
                 if (!(<any>document)[hidden]) {
                     if (typeof this.options.timeSyncFunc === 'function') {
                         this.seek(this.options.timeSyncFunc() / 1000);
                     }
                 }
-            });
+            };
+            document.addEventListener(this.visibilityEvent, this.visibilityHandler);
         }
     }
 
     add(options: IAddOptions) {
+        if (this.destroyed) return;
         if (options.dm instanceof Array) {
             let successCound = 0;
             options.dm.forEach((dan) => {
@@ -222,8 +234,10 @@ class BasDanmaku {
             });
         } else {
             options.dm = $.extend({}, options.dm);
+            const version = this.listVersion;
 
             const callback = (dan: IDm) => {
+                if (this.destroyed || version !== this.listVersion) return;
                 if (!this.inited) {
                     this.init();
                 }
@@ -256,6 +270,7 @@ class BasDanmaku {
             } else {
                 this.parse({
                     danmaku: <IDm>options.dm,
+                    prepare: !options.test,
                     success: (parsed) => {
                         callback(parsed);
                         options.success && options.success(parsed);
@@ -275,201 +290,16 @@ class BasDanmaku {
 
     private pretreatDanmaku(dm: IDm, isTest = false) {
         if (isTest) {
-            dm.dmid = `test${this.testId++}`;
+            dm.dmid = 'test' + this.testId++;
             dm.test = true;
             dm.stime = this.options.timeSyncFunc!() / 1000;
         }
-
-        /*
-         * tidy up animations
-         * def2set = { defname: [animations] }
-         */
-        dm.def2set = {};
-        for (let i = 0; i < dm.defs!.length; i++) {
-            const name = dm.defs![i]['name'];
-            let index = 0;
-            dm.def2set[name] = [];
-
-            for (let j = 0; j < dm.sets!.length; j++) {
-                switch (dm.sets![j]['type']) {
-                    case 'Serial': // 串联
-                        let delay = 0;
-                        for (let k = 0; k < dm.sets![j]['items']!.length; k++) {
-                            if (dm.sets![j]['items']![k]['targetName'] === name) {
-                                dm.def2set[name].push({
-                                    name: `bas-${dm.dmid}-${name}-${index}`,
-                                    valueStart: this.getValueStart(k, index, dm.def2set[name]),
-                                    valueEnd: Utils.extend(
-                                        this.getValueStart(k, index, dm.def2set[name]),
-                                        dm.sets![j]['items']![k]['attrs'],
-                                    ),
-                                    easing:
-                                        dm.sets![j]['items']![k]['defaultEasing'] || this.options.easing || 'linear',
-                                    duration: dm.sets![j]['items']![k]['duration']! / 1000,
-                                    delay: delay / 1000,
-                                    group: j,
-                                });
-                                index++;
-                            }
-                            delay += dm.sets![j]['items']![k]['duration']!;
-                        }
-                        break;
-                    case 'Parallel': // 语句组
-                        for (let k = 0; k < dm.sets![j]['items']!.length; k++) {
-                            if (dm.sets![j]['items']![k]['targetName'] === name) {
-                                dm.def2set[name].push({
-                                    name: `bas-${dm.dmid}-${name}-${index}`,
-                                    valueEnd: Utils.extend(
-                                        this.getValueStart(k, index, dm.def2set[name]),
-                                        dm.sets![j]['items']![k]['attrs'],
-                                    ),
-                                    easing:
-                                        dm.sets![j]['items']![k]['defaultEasing'] || this.options.easing || 'linear',
-                                    duration: dm.sets![j]['items']![k]['duration']! / 1000,
-                                    delay: 0,
-                                    group: j,
-                                });
-                                index++;
-                            }
-                        }
-                        break;
-                    case 'Unit': // 并联
-                        if ((<ISet>dm.sets![j])['targetName'] === name) {
-                            dm.def2set[name].push({
-                                name: `bas-${dm.dmid}-${name}-${index}`,
-                                valueEnd: (<ISet>dm.sets![j])['attrs'],
-                                easing: (<ISet>dm.sets![j])['defaultEasing'] || this.options.easing || 'linear',
-                                duration: (<ISet>dm.sets![j])['duration']! / 1000,
-                                delay: 0,
-                                group: j,
-                            });
-                            index++;
-                        }
-                }
-            }
-        }
-
-        // 空动画，用来计算存活时间
-        for (const name in dm.def2set) {
-            if ({}.hasOwnProperty.call(dm.def2set, name)) {
-                const defs = dm.defs!.filter((item) => item['name'] === name)[0];
-                if (defs['attrs']!['duration']) {
-                    dm.def2set[name].push({
-                        name: `bas-${dm.dmid}-${name}-duration`,
-                        valueEnd: {},
-                        easing: 'linear',
-                        duration: defs['attrs']!['duration'] / 1000,
-                        delay: 0,
-                        group: -1,
-                    });
-                } else if (dm.def2set[name].length === 0) {
-                    dm.def2set[name].push({
-                        name: `bas-${dm.dmid}-${name}-0`,
-                        valueEnd: {},
-                        easing: 'linear',
-                        duration: 4,
-                        delay: 0,
-                        group: -1,
-                    });
-                }
-            }
-        }
-
-        dm.duration = 0;
-        for (const name in dm.def2set) {
-            if ({}.hasOwnProperty.call(dm.def2set, name)) {
-                // 解决属性冲突
-                dm.setsIntervals = {}; // 保存每个属性动画的时间段
-                let d2sLength = dm.def2set[name].length;
-                for (let i = 0; i < d2sLength; i++) {
-                    if (dm.def2set[name][i]) {
-                        // 动画运行时间区间
-                        const time = [
-                            parseFloat(dm.def2set[name][i].delay!.toFixed(10)),
-                            parseFloat((dm.def2set[name][i].delay! + dm.def2set[name][i].duration!).toFixed(10)),
-                            dm.def2set[name][i].group,
-                        ];
-                        // 遍历元素所有变化属性
-                        for (let attr in dm.def2set[name][i]['valueEnd']) {
-                            if (dm.def2set[name][i]['valueEnd'].hasOwnProperty(attr)) {
-                                if (['x', 'y', 'rotateX', 'rotateY', 'rotateZ', 'scale'].indexOf(attr) !== -1) {
-                                    attr = 'transform';
-                                }
-                                if (dm.setsIntervals[attr]) {
-                                    // 遍历该属性变化时间段
-                                    let length = dm.setsIntervals[attr].length;
-                                    for (let j = 0; j < length; j++) {
-                                        if (dm.setsIntervals[attr][j]) {
-                                            const currentGroup = dm.setsIntervals[attr][j][2];
-                                            // 出现冲突
-                                            if (
-                                                dm.def2set[name][i].group !== currentGroup &&
-                                                ((dm.setsIntervals[attr][j][0] > time[0]! &&
-                                                    dm.setsIntervals[attr][j][0] < time[1]!) ||
-                                                    (dm.setsIntervals[attr][j][1] > time[0]! &&
-                                                        dm.setsIntervals[attr][j][1] < time[1]!) ||
-                                                    (dm.setsIntervals[attr][j][0] <= time[0]! &&
-                                                        dm.setsIntervals[attr][j][1] >= time[1]! &&
-                                                        !(
-                                                            dm.setsIntervals[attr][j][0] ===
-                                                            dm.setsIntervals[attr][j][1]
-                                                        ))) &&
-                                                !(time[0] === time[1])
-                                            ) {
-                                                console.warn(
-                                                    `BAS: attribute conflict, name: ${name} attr: ${attr} time: ${time} ${dm.setsIntervals[attr][j]}`,
-                                                );
-                                                dm.setsIntervals[attr] = dm.setsIntervals[attr].filter(
-                                                    (item: (number | string)[]) => item[2] !== currentGroup,
-                                                );
-                                                dm.def2set[name] = dm.def2set[name].filter(
-                                                    (item) => item.group !== currentGroup,
-                                                ); // 清除同组动画
-
-                                                j -= length - dm.setsIntervals[attr].length; // length 已改变，更新循环
-                                                length = dm.setsIntervals[attr].length;
-
-                                                i -= d2sLength - dm.def2set[name].length;
-                                                d2sLength = dm.def2set[name].length;
-                                            }
-                                        }
-                                    }
-                                    dm.setsIntervals[attr].push(time);
-                                } else {
-                                    dm.setsIntervals[attr] = [time];
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 计算 duration
-                for (let i = 0; i < dm.def2set[name].length; i++) {
-                    const dura = dm.def2set[name][i].delay! + dm.def2set[name][i].duration!;
-                    if (dura > dm.duration) {
-                        dm.duration = dura;
-                    }
-                }
-            }
-        }
-    }
-
-    private getValueStart(groupIndex: number, setIndex: number, d2f: ID2S[]): any {
-        if (groupIndex >= 1 && setIndex >= 1) {
-            if (d2f[setIndex - 1]['valueEnd'] && Object.keys(d2f[setIndex - 1]['valueEnd']).length) {
-                return d2f[setIndex - 1]['valueEnd'];
-            } else {
-                return this.getValueStart(groupIndex - 1, setIndex - 1, d2f);
-            }
-        } else {
-            return null;
-        }
+        if (!this.prepared.has(dm) || isTest) prepareDanmaku(dm, this.options.easing || 'linear');
     }
 
     parse(options: IBasParseOptions) {
+        if (this.destroyed) return;
         const dm = options.danmaku;
-        const text = [];
-        const opacityArr = [];
         if (this.workerDisabled) {
             try {
                 const parsed = Parser(dm.text);
@@ -484,31 +314,52 @@ class BasDanmaku {
             if (!this.workerIndex) {
                 for (let i = 0; i < this.workerCount; i++) {
                     this.worker[i] = new ParserWorker();
+                    this.workerPending[i] = [];
+                    // Each worker processes messages in FIFO order, including parse errors.
+                    this.worker[i].onmessage = (e) => {
+                        if (this.destroyed) return;
+                        const request = this.workerPending[i].shift();
+                        if (!request) return;
+                        if (e.data.error) request.error && request.error(e.data.error);
+                        else {
+                            if (request.prepare && e.data.__basPrepared) {
+                                delete e.data.__basPrepared;
+                                this.prepared.add(e.data);
+                            }
+                            request.success && request.success(e.data);
+                        }
+                    };
                 }
             }
-            const workerCurrent = this.worker[this.workerIndex % this.workerCount];
-            // 需要保证同一批进行解析的弹幕的解析回调相同
-            workerCurrent.onmessage = (e) => {
-                if (e.data.error) {
-                    options.error && options.error(e.data.error);
-                } else {
-                    e.data.defs = e.data['defs'];
-                    e.data.sets = e.data['sets'];
-                    options.success && options.success(e.data);
-                }
-            };
-            workerCurrent.postMessage(dm);
+            const workerSlot = this.workerIndex % this.workerCount;
+            const workerCurrent = this.worker[workerSlot];
+            this.workerPending[workerSlot].push(options);
+            workerCurrent.postMessage(options.prepare ? {
+                ...dm, __basPrepare: true, __basEasing: this.options.easing || 'linear',
+            } : dm);
             this.workerIndex++;
         }
     }
 
     private render() {
-        if (!this.paused) {
-            window['requestAnimationFrame'](() => {
+        if (!this.paused && !this.destroyed && this.visibleStatus && this.frameId === undefined) {
+            this.frameId = window['requestAnimationFrame'](() => {
+                this.frameId = undefined;
                 this.render();
             });
             this.renderDanmaku();
         }
+    }
+
+    private cancelRender() {
+        if (this.frameId !== undefined) {
+            window.cancelAnimationFrame(this.frameId);
+            this.frameId = undefined;
+        }
+    }
+
+    private measureSize() {
+        return { width: this.wrap.offsetWidth, height: this.wrap.offsetHeight };
     }
 
     private renderDanmaku() {
@@ -556,15 +407,17 @@ class BasDanmaku {
         }
     }
 
-    private drawDanmaku(dm: IDm | IDm[] = this.cdmList, startTime = 0) {
-        if (this.visibleStatus) {
+    private drawDanmaku(dm: IDm | IDm[] = this.cdmList, startTime = 0, size?: { width: number; height: number }) {
+        if (this.visibleStatus && !this.destroyed) {
             if (!this.inited) {
                 this.init();
             }
 
             if (dm instanceof Array) {
+                if (!dm.length) return;
+                size = size || this.measureSize();
                 dm.forEach((dan) => {
-                    this.drawDanmaku(dan);
+                    this.drawDanmaku(dan, 0, size);
                 });
             } else {
                 const extenddm = $.extend(true, {}, dm);
@@ -573,6 +426,7 @@ class BasDanmaku {
                     container: this.wrap,
                     dm: extenddm,
                     startTime: startTime,
+                    size: size || this.measureSize(),
                     animationEndCallback: (item) => {
                         if (item.dm.test) {
                             this.testDanmakus = this.testDanmakus.filter((d) => d.dmid !== item.dm.dmid);
@@ -594,6 +448,11 @@ class BasDanmaku {
     }
 
     play() {
+        if (this.destroyed) return;
+        if (!this.paused) {
+            if (this.dmList.length) this.render();
+            return;
+        }
         // 恢复时间
         this.time0 = this.pauseTime;
         this.startTime = new Date().getTime();
@@ -609,7 +468,9 @@ class BasDanmaku {
     }
 
     pause() {
+        if (this.destroyed) return;
         this.paused = true;
+        this.cancelRender();
         if (!this.inited) {
             this.init();
         }
@@ -628,6 +489,7 @@ class BasDanmaku {
     }
 
     seek(time: number, inPosition = true) {
+        if (this.destroyed) return;
         this.testDanmakus = [];
         this.time0 = time * 1000;
         this.startTime = new Date().getTime();
@@ -646,12 +508,56 @@ class BasDanmaku {
         }
     }
 
+    /**
+     * Present an explicitly timed, paused frame using the playback renderer.
+     * A false result means a resize/seek/clear superseded this request; callers
+     * must retry before capturing. Encoding and frame-rate selection belong to
+     * the exporter, not to this engine.
+     */
+    async renderAt(time: number): Promise<boolean> {
+        if (this.destroyed || this.workerPending.some(queue => queue.length)) return false;
+        if (!Number.isFinite(time) || time < 0) throw new RangeError('Invalid BAS frame time');
+        this.pause();
+        const requestedVersion = ++this.frameVersion;
+        if (document.fonts) await document.fonts.ready;
+        if (this.destroyed || requestedVersion !== this.frameVersion) return false;
+        this.pauseTime = time * 1000;
+        this.seek(time);
+        let version = this.frameVersion;
+        if (typeof this.wrap.getAnimations !== 'function') throw new Error('BAS frame capture requires the Web Animations API');
+        // Materialize styles so newly used web fonts are requested. If they load
+        // now, rebuild parent text measurements from the original numeric data.
+        this.wrap.getAnimations({ subtree: true });
+        if (document.fonts && document.fonts.status === 'loading') {
+            await document.fonts.ready;
+            if (this.destroyed || version !== this.frameVersion) return false;
+            this.refresh();
+            version = this.frameVersion;
+        }
+        // seek() encodes elapsed media time in each animation's negative delay.
+        // Zero is therefore the requested media position, not the script start.
+        for (const animation of this.wrap.getAnimations({ subtree: true })) {
+            animation.pause();
+            animation.currentTime = 0;
+        }
+        // Allow the existing native animation lifecycle/transient handlers and
+        // resulting style changes to settle before a consumer captures pixels.
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        return !this.destroyed && version === this.frameVersion && !this.workerPending.some(queue => queue.length);
+    }
+
     refresh() {
+        if (this.destroyed) return;
         this.clear();
         const time = this.pTime / 1000;
+        // All draws in this batch use the same current effective BAS viewport.
+        // The next refresh/resize always measures again from unconverted dmList.
+        let size: { width: number; height: number } | undefined;
         for (let i = 0; i < this.dmList.length; i++) {
             if (this.dmList[i].stime < time && this.dmList[i].stime + this.dmList[i].duration! > time) {
-                this.drawDanmaku(this.dmList[i], time - this.dmList[i].stime);
+                size = size || this.measureSize();
+                this.drawDanmaku(this.dmList[i], time - this.dmList[i].stime, size);
             }
         }
         for (let i = 0; i < this.testDanmakus.length; i++) {
@@ -659,12 +565,14 @@ class BasDanmaku {
                 this.testDanmakus[i].stime < time &&
                 this.testDanmakus[i].stime + this.testDanmakus[i].duration! > time
             ) {
-                this.drawDanmaku(this.testDanmakus[i], time - this.testDanmakus[i].stime);
+                size = size || this.measureSize();
+                this.drawDanmaku(this.testDanmakus[i], time - this.testDanmakus[i].stime, size);
             }
         }
     }
 
     visible(value: boolean) {
+        if (this.destroyed) return;
         if (value !== this.visibleStatus) {
             if (value) {
                 this.visibleStatus = true;
@@ -672,12 +580,14 @@ class BasDanmaku {
                 this.render();
             } else {
                 this.visibleStatus = false;
+                this.cancelRender();
                 this.clear();
             }
         }
     }
 
     clear() {
+        this.frameVersion++;
         if (!this.inited) {
             return;
         }
@@ -688,10 +598,13 @@ class BasDanmaku {
     }
 
     clearList() {
+        this.listVersion++;
+        this.frameVersion++;
         this.dmList = [];
     }
 
     resize(width = this.resolutionWidth, height = this.resolutionHeight) {
+        if (this.destroyed) return;
         this.resolutionWidth = width;
         this.resolutionHeight = height;
         if (this.inited) {
@@ -710,9 +623,21 @@ class BasDanmaku {
 
     /** 销毁实例 */
     destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.listVersion++;
+        this.paused = true;
+        this.cancelRender();
+        if (this.visibilityEvent && this.visibilityHandler) {
+            document.removeEventListener(this.visibilityEvent, this.visibilityHandler);
+        }
         this.worker.forEach(d => {
             d.terminate();
-        })
+        });
+        this.workerPending = [];
+        this.worker = [];
+        this.clear();
+        if (this.wrap) this.wrap.remove();
     }
 }
 
