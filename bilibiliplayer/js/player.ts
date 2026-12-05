@@ -2040,6 +2040,7 @@ class Player {
                 },
                 this,
             );
+            this.resizeBasDanmaku();
 
             this.as3Danmaku = new As3Danmaku({
                 container: this.template.basDanmaku[0],
@@ -2062,25 +2063,22 @@ class Player {
                 this.flvPlayer['mediaInfo']['width'] &&
                 this.flvPlayer['mediaInfo']['height']
             ) {
-                this.basDanmaku.resize(this.flvPlayer['mediaInfo']['width'], this.flvPlayer['mediaInfo']['height']);
                 this.as3Danmaku.resize(this.flvPlayer['mediaInfo']['width'], this.flvPlayer['mediaInfo']['height']);
                 this.popup.resize(this.flvPlayer['mediaInfo']['width'], this.flvPlayer['mediaInfo']['height']);
             }
             this.bind(STATE.EVENT.VIDEO_METADATA_LOADED, () => {
                 if (this.flvPlayer && this.flvPlayer['mediaInfo']) {
-                    this.basDanmaku.resize(this.flvPlayer['mediaInfo']['width'], this.flvPlayer['mediaInfo']['height']);
                     this.as3Danmaku.resize(this.flvPlayer['mediaInfo']['width'], this.flvPlayer['mediaInfo']['height']);
                     this.popup.resize(this.flvPlayer['mediaInfo']['width'], this.flvPlayer['mediaInfo']['height']);
                 }
             });
             // dash tmp width height
             if (this.dashPlayer) {
-                this.basDanmaku.resize(this.video.videoWidth, this.video.videoHeight);
                 this.as3Danmaku.resize(this.video.videoWidth, this.video.videoHeight);
                 this.popup.resize(this.video.videoWidth, this.video.videoHeight);
             }
             this.bind(STATE.EVENT.VIDEO_METADATA_LOADED, () => {
-                this.video && this.basDanmaku.resize(this.video.videoWidth, this.video.videoHeight);
+                this.resizeBasDanmaku();
                 this.video && this.popup.resize(this.video.videoWidth, this.video.videoHeight);
             });
             this.baspanel = new BasPanel(this, this.basDanmaku);
@@ -2103,6 +2101,15 @@ class Player {
         this.quicklogin = new QuickLogin(this);
 
         Lab.load(this);
+    }
+    resizeBasDanmaku() {
+        const container = this.template.basDanmaku?.[0];
+        if (!this.basDanmaku || !container) return;
+        const width = container.offsetWidth;
+        const height = container.offsetHeight;
+        // Match bpx: BAS spans the playback area, independently of the video's
+        // natural aspect ratio. resize() refreshes from unconverted dmList.
+        if (width > 0 && height > 0) this.basDanmaku.resize(width, height);
     }
     getVideoInfo() {
         if (!this.videoInfo) {

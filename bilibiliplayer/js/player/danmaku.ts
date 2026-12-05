@@ -350,7 +350,7 @@ class Danmaku {
         this.resizeTimer = window.setTimeout(() => {
             this.danmaku.resize(show);
             this.player.advDanmaku?.resize();
-            this.player.basDanmaku?.resize();
+            this.player.resizeBasDanmaku();
             this.player.as3Danmaku?.resize();
         });
     }
