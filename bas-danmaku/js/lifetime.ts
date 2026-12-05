@@ -27,7 +27,7 @@ function deadline(dm: IDm, def: IDef): number {
  */
 export function redundantLifetimes(dm: IDm, definitions: Map<string, IDef>): Set<string> {
     const omitted = new Set<string>();
-    if (definitions.size !== dm.defs!.length) return omitted;
+    if (typeof dm.dmid !== 'string' || !dm.dmid || definitions.size !== dm.defs!.length) return omitted;
     const bounds = new Map<string, number>();
     const own = new Map<string, number>();
     for (const def of definitions.values()) own.set(def.name, deadline(dm, def));

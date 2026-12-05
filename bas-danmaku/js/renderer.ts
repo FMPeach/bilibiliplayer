@@ -13,6 +13,12 @@ export interface IOptions {
     size?: { width: number; height: number };
 }
 
+interface IStaticPathTemplate {
+    key?: string;
+    opening?: string;
+    path?: string;
+}
+
 class Renderer {
     private defs: IDef[];
     private sets: ISet[];
@@ -27,6 +33,10 @@ class Renderer {
     private defsByName = new Map<string, IDef>();
     private childrenByParent = new Map<string, IDef[]>();
     private omittedLifetimes: Set<string>;
+    // Chromium runs empty CSS keyframes and emits their native lifecycle
+    // events. Keep the historical Edge workaround on other/older engines.
+    private nativeEmptyKeyframes = Utils.browser.version.browser === 'chrome' &&
+        Utils.browser.version.version >= 76 && !Utils.browser.version.edge;
 
     dm: IDm;
     endProgress: any = {};
@@ -207,18 +217,37 @@ class Renderer {
     }
 
     private itemsTemplate() {
-        let tmp = '';
+        return this.itemsTemplateBatch(this.defs.filter(def => !def.attrs!.parent));
+    }
 
-        for (let i = 0; i < this.defs.length; i++) {
-            if (!this.defs[i]['attrs']!['parent']) {
-                tmp += this.itemsTemplateOne(this.defs[i]);
+    private itemsTemplateBatch(defs: IDef[], xProportion = this.xProportion, yProportion = this.yProportion) {
+        let tmp = '';
+        let group: { key: string; opening: string; paths: string[]; single: string } | undefined;
+        const flush = () => {
+            if (group) {
+                tmp += group.paths.length > 1 ? group.opening + group.paths.join('') + '</svg></div></div>' : group.single;
+                group = undefined;
+            }
+        };
+
+        for (const def of defs) {
+            const path: IStaticPathTemplate = {};
+            const single = this.itemsTemplateOne(def, xProportion, yProportion, path);
+            // Only adjacent siblings with the exact same viewport, transform
+            // and styles share an SVG. Each path keeps its own paint attributes.
+            if (path.key && group?.key === path.key) {
+                group.paths.push(path.path!);
+            } else {
+                flush();
+                if (path.key) group = { key: path.key, opening: path.opening!, paths: [path.path!], single: single! };
+                else tmp += single;
             }
         }
-
+        flush();
         return tmp;
     }
 
-    private itemsTemplateOne(def: IDef, xProportion = this.xProportion, yProportion = this.yProportion) {
+    private itemsTemplateOne(def: IDef, xProportion = this.xProportion, yProportion = this.yProportion, path?: IStaticPathTemplate) {
         const split = (animations: any, type: string) => {
             let splited = '';
             for (let i = 0; i < animations.length; i++) {
@@ -266,10 +295,11 @@ class Renderer {
 
                 // child
                 let child = '';
-                for (const childDef of this.childrenByParent.get(def.name) || []) {
+                const children = this.childrenByParent.get(def.name) || [];
+                if (children.length) {
                     this.defSize(def);
-                    child += this.itemsTemplateOne(
-                        childDef,
+                    child = this.itemsTemplateBatch(
+                        children,
                         def['attrs']!['width']! / 100,
                         def['attrs']!['height']! / 100,
                     );
@@ -316,7 +346,21 @@ class Renderer {
                 )}" stroke="${Utils.rgbaFormat(item!['borderColor']!, <number>item!['borderAlpha'])}" stroke-width="${item!['borderWidth']
                     }" d="${item!['d']}"`;
 
-                return `<div class="bas-danmaku-item bas-danmaku-item-path bas-danmaku-item--${def['name']}" style="${styleOut}"><div class="bas-danmaku-item-inner" style="${styleIn}"><svg version="1.1" baseProfile="full" xmlns="http://www.w3.org/2000/svg" ${svgAttributes}><path ${pathAttributes}></svg></div></div>`;
+                const opening = `<div class="bas-danmaku-item bas-danmaku-item-path bas-danmaku-item--${def['name']}" style="${styleOut}"><div class="bas-danmaku-item-inner" style="${styleIn}"><svg version="1.1" baseProfile="full" xmlns="http://www.w3.org/2000/svg" ${svgAttributes}>`;
+                const viewBox = item!.viewBox?.split(' ').map(Number);
+                if (path && this.omittedLifetimes.has(def.name) && !item!.target &&
+                    !this.childrenByParent.has(def.name) && (item!.alpha === undefined || item!.alpha === 1) &&
+                    !styleIn && viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[2] > 0 && viewBox[3] > 0 &&
+                    typeof item!.d === 'string' && /^[MmZzLlHhVvCcSsQqTtAa0-9eE+.,\s-]*$/.test(item!.d)) {
+                    // The independent lifetime cannot fire before an ancestor
+                    // removes this subtree. No per-path events or transient
+                    // properties are lost. Opacity must stay 1: otherwise a
+                    // shared surface changes the blending of overlapping paths.
+                    path.key = JSON.stringify([styleOut, styleIn, svgAttributes]);
+                    path.opening = opening;
+                    path.path = `<path ${pathAttributes}></path>`;
+                }
+                return `${opening}<path ${pathAttributes}></svg></div></div>`;
         }
     }
 
@@ -507,8 +551,10 @@ class Renderer {
                 styleEnd += this.getStyleOut(i, valueEnd[i]);
             }
         }
-        if (!styleEnd) {
-            // hack for animationend event not firing after the end of empty animation in Edge
+        if (!styleEnd && (styleStart || !this.nativeEmptyKeyframes)) {
+            // Preserve implicit interpolation whenever a start style exists.
+            // Only a completely empty effect can use native timing alone.
+            // Legacy Edge needs a property to generate its animationend event.
             styleEnd = 'line-height:1;';
         }
         if (styleStart) {
