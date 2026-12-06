@@ -323,7 +323,7 @@ class Renderer {
 
             case 'DefPath':
                 styleOut += `transform:translate(${<number>item!['x'] * xProportion}px, ${<number>item!['y'] * yProportion
-                    }px);`;
+                    }px)${this.setRotate(item!)};`;
                 styleIn = this.getStyleIn(item!);
 
                 let svgAttributes;
@@ -366,6 +366,14 @@ class Renderer {
 
     private findParent(name: string) {
         return this.defsByName.get(name) || null;
+    }
+
+    private setRotate(item: IDefAttrs) {
+        let rotate = '';
+        if (item.rotateX) rotate += ` rotateX(${item.rotateX}deg)`;
+        if (item.rotateY) rotate += ` rotateY(${item.rotateY}deg)`;
+        if (item.rotateZ) rotate += ` rotateZ(${item.rotateZ}deg)`;
+        return rotate;
     }
 
     private defSize(def: IDef) {
@@ -529,11 +537,11 @@ class Renderer {
 
             switch (def['type']) {
                 case 'DefText':
+                case 'DefPath':
                     styleStart += `transform:translate(${startX}px, ${startY}px) rotateX(${startRotateX}deg) rotateY(${startRotateY}deg) rotateZ(${startRotateZ}deg) scale(${startScale});`;
                     styleEnd += `transform:translate(${endX}px, ${endY}px) rotateX(${endRotateX}deg) rotateY(${endRotateY}deg) rotateZ(${endRotateZ}deg) scale(${endScale});`;
                     break;
                 case 'DefButton':
-                case 'DefPath':
                     styleStart += `transform:translate(${startX}px, ${startY}px);`;
                     styleEnd += `transform:translate(${endX}px, ${endY}px);`;
                     break;
