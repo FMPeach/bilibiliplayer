@@ -326,6 +326,17 @@ class Renderer {
                     }px)${this.setRotate(item!)};`;
                 styleIn = this.getStyleIn(item!);
 
+                let pathChild = '';
+                const pathChildren = this.childrenByParent.get(def.name) || [];
+                if (pathChildren.length) {
+                    this.defSize(def);
+                    pathChild = this.itemsTemplateBatch(
+                        pathChildren,
+                        def.attrs!.width! / 100,
+                        def.attrs!.height! / 100,
+                    );
+                }
+
                 let svgAttributes;
                 if (item!['viewBox']) {
                     if (item!['width'] || item!['height']) {
@@ -343,7 +354,7 @@ class Renderer {
                 const pathAttributes = `fill="${Utils.rgbaFormat(
                     item!['fillColor']!,
                     <number>item!['fillAlpha'],
-                )}" stroke="${Utils.rgbaFormat(item!['borderColor']!, <number>item!['borderAlpha'])}" stroke-width="${item!['borderWidth']
+                )}" stroke="${Utils.rgbaFormat(item!['borderColor']!, <number>item!['borderAlpha'])}" stroke-dasharray=${item!.strokeDasharray} stroke-dashoffset=${item!.strokeDashoffset} stroke-width="${item!['borderWidth']
                     }" d="${item!['d']}"`;
 
                 const opening = `<div class="bas-danmaku-item bas-danmaku-item-path bas-danmaku-item--${def['name']}" style="${styleOut}"><div class="bas-danmaku-item-inner" style="${styleIn}"><svg version="1.1" baseProfile="full" xmlns="http://www.w3.org/2000/svg" ${svgAttributes}>`;
@@ -360,7 +371,7 @@ class Renderer {
                     path.opening = opening;
                     path.path = `<path ${pathAttributes}></path>`;
                 }
-                return `${opening}<path ${pathAttributes}></svg></div></div>`;
+                return `${opening}<path ${pathAttributes}></svg>${pathChild}</div></div>`;
         }
     }
 

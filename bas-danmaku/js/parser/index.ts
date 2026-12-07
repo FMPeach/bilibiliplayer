@@ -55,6 +55,8 @@ interface IPath extends ICommon {
     borderWidth?: IPercentNum | number;
     fillColor?: number;
     fillAlpha?: IPercentNum | number;
+    strokeDasharray?: string | IPercentNum | number;
+    strokeDashoffset?: string | IPercentNum | number;
 }
 
 interface IParseResult {
@@ -254,7 +256,7 @@ function parser(basCode: string, encode = true): IParseResult {
     function parseSets(set: { [key: string]: any }) {
         parseAttrs(set['attrs']);
         set['duration'] = set['duration']['value'];
-        set['defaultEasing'] = set['default_easing'] && set['default_easing'].value;
+        set['defaultEasing'] = set['default_easing'] && Utils.htmlEncode(set['default_easing'].value, false, false);
         set['targetName'] = set['target_name'];
     }
 
